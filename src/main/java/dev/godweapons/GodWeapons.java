@@ -23,6 +23,7 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.*;
@@ -89,6 +90,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         keyAtkSpeed = new NamespacedKey(this, "sword_attack_speed");
         getServer().getPluginManager().registerEvents(this, this);
         Objects.requireNonNull(getCommand("godweapons")).setExecutor(this);
+        Objects.requireNonNull(getCommand("maxlevel")).setExecutor(this);
         if (spearMaterial() == Material.NETHERITE_SWORD) {
             getLogger().warning("NETHERITE_SPEAR not found - this server is older than 1.21.11. Using a sword as the spear.");
         }
@@ -242,7 +244,11 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                 case SWORD -> {
                     m.displayName(c("<gradient:#ff4d4d:#8b0000><bold>God Sword"));
                     setMod(m, mat, Attribute.ATTACK_DAMAGE, keyBonusDmg, BONUS_ATTACK_DAMAGE);
-                    setMod(m, mat, Attribute.ATTACK_SPEED, keyAtkSpeed, 0.6); // axe 1.0 -> sword 1.6 (sword cooldown)
+                    // force attack speed to exactly 1.6 (sword): player base 4.0 + (-2.4)
+                    m.removeAttributeModifier(Attribute.ATTACK_SPEED);
+                    m.addAttributeModifier(Attribute.ATTACK_SPEED, new AttributeModifier(
+                            NamespacedKey.minecraft("base_attack_speed"), -2.4,
+                            AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
                     lore.add(c("<red>Axe-type: disables shields"));
                     lore.add(c("<gray>Every kill unlocks an ability"));
                     lore.add(Component.empty());
@@ -260,6 +266,26 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     // ------------------------------------------------------------------
     @Override
     public boolean onCommand(CommandSender s, Command cmd, String label, String[] args) {
+        if (cmd.getName().equalsIgnoreCase("maxlevel")) {
+            if (!(s instanceof Player mp)) { s.sendMessage("Players only."); return true; }
+            PlayerInventory pinv = mp.getInventory();
+            int count = 0;
+            for (int i = 0; i < pinv.getSize(); i++) {
+                ItemStack it = pinv.getItem(i);
+                WType t = typeOf(it);
+                if (t == null) continue;
+                int max = switch (t) { case SPEAR -> 10; case MACE -> 30; case SWORD -> 2; };
+                int nk = Math.max(kills(it), max);
+                it.editMeta(m -> m.getPersistentDataContainer().set(keyKills, PersistentDataType.INTEGER, nk));
+                refresh(it);
+                pinv.setItem(i, it);
+                count++;
+            }
+            mp.updateInventory();
+            mp.sendMessage(c(count == 0 ? "<red>You have no God Weapons in your inventory."
+                    : "<gold>\u2726 Maxed out <white>" + count + "<gold> God Weapon(s)!"));
+            return true;
+        }
         if (!(s instanceof Player p)) { s.sendMessage("Players only."); return true; }
         Inventory inv = Bukkit.createInventory(new MenuHolder(), 27, c("<dark_purple><bold>God Weapons"));
         ItemStack filler = new ItemStack(Material.BLACK_STAINED_GLASS_PANE);
@@ -301,6 +327,17 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     @EventHandler
     public void onMenuDrag(InventoryDragEvent e) {
         if (e.getView().getTopInventory().getHolder() instanceof MenuHolder) e.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent e) {
+        PlayerInventory inv = e.getPlayer().getInventory();
+        for (int i = 0; i < inv.getSize(); i++) {
+            ItemStack it = inv.getItem(i);
+            if (typeOf(it) == null) continue;
+            refresh(it);          // updates old weapons to the newest stats/models
+            inv.setItem(i, it);
+        }
     }
 
     // ------------------------------------------------------------------
