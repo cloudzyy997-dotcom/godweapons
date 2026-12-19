@@ -8,7 +8,14 @@ commands:
     description: Open the God Weapons menu
     usage: /godweapons
     permission: godweapons.use
+  maxlevel:
+    description: Max out every God Weapon in your inventory
+    usage: /maxlevel
+    permission: godweapons.admin
 permissions:
   godweapons.use:
     description: Allows opening the God Weapons menu
+    default: op
+  godweapons.admin:
+    description: Allows /maxlevel
     default: op
