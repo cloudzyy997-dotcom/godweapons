@@ -90,7 +90,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         keyAtkSpeed = new NamespacedKey(this, "sword_attack_speed");
         getServer().getPluginManager().registerEvents(this, this);
         Objects.requireNonNull(getCommand("godweapons")).setExecutor(this);
-        Objects.requireNonNull(getCommand("maxlevel")).setExecutor(this);
+        if (getCommand("maxlevel") != null) getCommand("maxlevel").setExecutor(this);
         if (spearMaterial() == Material.NETHERITE_SWORD) {
             getLogger().warning("NETHERITE_SPEAR not found - this server is older than 1.21.11. Using a sword as the spear.");
         }
