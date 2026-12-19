@@ -202,6 +202,11 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         int k = kills(item);
         Material mat = item.getType();
         item.editMeta(m -> {
+            m.setItemModel(new NamespacedKey("godweapons", switch (t) {
+                case SPEAR -> "god_spear";
+                case MACE -> "god_mace";
+                case SWORD -> "god_sword";
+            }));
             List<Component> lore = new ArrayList<>();
             lore.add(c("<gray>Kills: <white>" + k));
             lore.add(Component.empty());
@@ -235,7 +240,6 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                 }
                 case SWORD -> {
                     m.displayName(c("<gradient:#ff4d4d:#8b0000><bold>God Sword"));
-                    m.setItemModel(NamespacedKey.minecraft("netherite_sword")); // looks like a sword, still acts as an axe
                     setMod(m, mat, Attribute.ATTACK_DAMAGE, keyBonusDmg, BONUS_ATTACK_DAMAGE);
                     lore.add(c("<red>Axe-type: disables shields"));
                     lore.add(c("<gray>Every kill unlocks an ability"));
