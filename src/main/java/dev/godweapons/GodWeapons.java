@@ -235,6 +235,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                 }
                 case SWORD -> {
                     m.displayName(c("<gradient:#ff4d4d:#8b0000><bold>God Sword"));
+                    m.setItemModel(NamespacedKey.minecraft("netherite_sword")); // looks like a sword, still acts as an axe
                     setMod(m, mat, Attribute.ATTACK_DAMAGE, keyBonusDmg, BONUS_ATTACK_DAMAGE);
                     lore.add(c("<red>Axe-type: disables shields"));
                     lore.add(c("<gray>Every kill unlocks an ability"));
@@ -542,7 +543,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
 
                 Quaternionf rot = new Quaternionf().rotateY((float) a).rotateX((float) Math.toRadians(-90)).rotateZ((float) Math.toRadians(-45));
                 Vector3f tr = new Vector3f((float) (Math.sin(a) * length / 2), 0f, (float) (Math.cos(a) * length / 2));
-                d.setTransformation(new Transformation(tr, rot, new Vector3f(4.5f, 4.5f, 4.5f), new AxisAngle4f()));
+                d.setTransformation(new Transformation(tr, rot, new Vector3f(4.5f, 4.5f, 4.5f), new Quaternionf()));
 
                 if (t % 3 == 0) {
                     Location tip = center.clone().add(Math.sin(a) * length, 0, Math.cos(a) * length);
