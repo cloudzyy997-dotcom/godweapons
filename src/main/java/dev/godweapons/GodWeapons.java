@@ -65,7 +65,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
 
     enum WType { SPEAR, MACE, SWORD }
 
-    NamespacedKey keyType, keyKills, keyReach, keyBonusDmg;
+    NamespacedKey keyType, keyKills, keyReach, keyBonusDmg, keyAtkSpeed;
     final Map<UUID, Long> frozenPlayers = new HashMap<>();
     final Set<UUID> frozenMobs = new HashSet<>();
     final Map<UUID, Integer> spearHits = new HashMap<>();
@@ -86,6 +86,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         keyKills = new NamespacedKey(this, "kills");
         keyReach = new NamespacedKey(this, "lunge_reach");
         keyBonusDmg = new NamespacedKey(this, "bonus_damage");
+        keyAtkSpeed = new NamespacedKey(this, "sword_attack_speed");
         getServer().getPluginManager().registerEvents(this, this);
         Objects.requireNonNull(getCommand("godweapons")).setExecutor(this);
         if (spearMaterial() == Material.NETHERITE_SWORD) {
@@ -241,6 +242,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                 case SWORD -> {
                     m.displayName(c("<gradient:#ff4d4d:#8b0000><bold>God Sword"));
                     setMod(m, mat, Attribute.ATTACK_DAMAGE, keyBonusDmg, BONUS_ATTACK_DAMAGE);
+                    setMod(m, mat, Attribute.ATTACK_SPEED, keyAtkSpeed, 0.6); // axe 1.0 -> sword 1.6 (sword cooldown)
                     lore.add(c("<red>Axe-type: disables shields"));
                     lore.add(c("<gray>Every kill unlocks an ability"));
                     lore.add(Component.empty());
