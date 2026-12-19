@@ -1,0 +1,14 @@
+name: GodWeapons
+version: 1.0.0
+main: dev.godweapons.GodWeapons
+api-version: '1.21'
+description: Three god-tier weapons with kill-based progression and custom abilities.
+commands:
+  godweapons:
+    description: Open the God Weapons menu
+    usage: /godweapons
+    permission: godweapons.use
+permissions:
+  godweapons.use:
+    description: Allows opening the God Weapons menu
+    default: op
