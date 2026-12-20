@@ -14,16 +14,22 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.*;
@@ -45,11 +51,11 @@ import java.util.*;
  *
  * CONTROLS
  *  God Spear : passive (Lunge scales with kills, every 3rd hit = Frozen Prison)
- *  God Mace  : Right-click = Time Stop (5 kills)
+ *  God Mace  : Right-click = Temporal Stasis (5 kills)
  *              Shift + Right-click = Divine Dash (20 kills)
  *              F (swap hand) = Heaven's Wrath (30 kills)
  *  God Sword : Right-click = Giant Spinning Sword (1 kill)
- *              F (swap hand) = Heaven's Wrath smash (2 kills)
+ *              F (swap hand) = Sword Rain (2 kills)
  */
 public final class GodWeapons extends JavaPlugin implements Listener, CommandExecutor {
 
@@ -62,6 +68,8 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     // ------------------------------------------------------------------
     static final double RAW_8_HEARTS = 63.0;   // -> 16 damage vs maxed netherite
     static final double RAW_4_HEARTS = 41.7;   // ->  8 damage vs maxed netherite
+    static final double RAW_6_HEARTS = 53.2;   // -> 12 damage vs maxed netherite (each falling sword)
+    static final boolean LIGHTNING_ON_MOB_KILLS = false; // lightning always strikes when you kill a PLAYER
     static final double BONUS_ATTACK_DAMAGE = 2.0;
 
     enum WType { SPEAR, MACE, SWORD }
@@ -69,6 +77,9 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     NamespacedKey keyType, keyKills, keyReach, keyBonusDmg, keyAtkSpeed;
     final Map<UUID, Long> frozenPlayers = new HashMap<>();
     final Set<UUID> frozenMobs = new HashSet<>();
+    final Set<UUID> stopped = new HashSet<>();                 // entities caught in Temporal Stasis
+    final Map<UUID, Double> pendingDmg = new HashMap<>();      // damage stored during stasis
+    final Map<UUID, UUID> pendingBy = new HashMap<>();
     final Map<UUID, Integer> spearHits = new HashMap<>();
     final Map<String, Long> cooldowns = new HashMap<>();
     final Set<Entity> tempEntities = new HashSet<>();
@@ -236,7 +247,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                     lore.add(c("<gold>Density " + Math.min(5, tier) + "/5  <gold>Breach " + Math.min(4, tier) + "/4"));
                     lore.add(c("<gray>Levels up every 5 kills"));
                     lore.add(Component.empty());
-                    lore.add(c(line(k, 5, "Time Stop (10s)", "Right-click")));
+                    lore.add(c(line(k, 5, "Temporal Stasis (10s)", "Right-click")));
                     lore.add(c(line(k, 20, "Divine Dash", "Shift + Right-click")));
                     lore.add(c(line(k, 30, "Heaven's Wrath", "F")));
                     lore.add(c("<gray>Unbreakable"));
@@ -253,7 +264,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                     lore.add(c("<gray>Every kill unlocks an ability"));
                     lore.add(Component.empty());
                     lore.add(c(line(k, 1, "Giant Spinning Sword", "Right-click")));
-                    lore.add(c(line(k, 2, "Heaven's Wrath", "F")));
+                    lore.add(c(line(k, 2, "Sword Rain", "F")));
                     lore.add(c("<gray>Unbreakable"));
                 }
             }
@@ -355,18 +366,23 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         refresh(it);
         p.getInventory().setItemInMainHand(it);
 
+        if (e.getEntity() instanceof Player || LIGHTNING_ON_MOB_KILLS) {
+            Location dl = e.getEntity().getLocation();
+            dl.getWorld().strikeLightningEffect(dl);   // cosmetic: no fire, no damage
+        }
+
         List<String> msgs = new ArrayList<>();
         switch (t) {
             case SPEAR -> { if (now % 2 == 0 && now / 2 <= 5) msgs.add("Lunge level " + (now / 2) + "!"); }
             case MACE -> {
                 if (now % 5 == 0 && now / 5 <= 5) msgs.add("Density " + Math.min(5, now / 5) + " / Breach " + Math.min(4, now / 5) + "!");
-                if (now == 5) msgs.add("Unlocked: Time Stop (right-click)");
+                if (now == 5) msgs.add("Unlocked: Temporal Stasis (right-click)");
                 if (now == 20) msgs.add("Unlocked: Divine Dash (shift + right-click)");
                 if (now == 30) msgs.add("Unlocked: Heaven's Wrath (F)");
             }
             case SWORD -> {
                 if (now == 1) msgs.add("Unlocked: Giant Spinning Sword (right-click)");
-                if (now == 2) msgs.add("Unlocked: Heaven's Wrath (F)");
+                if (now == 2) msgs.add("Unlocked: Sword Rain (F)");
             }
         }
         for (String s : msgs) {
@@ -391,8 +407,12 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         }
     }
 
-    void freeze(LivingEntity v, int ticks, boolean ice) {
+    void freeze(LivingEntity v, int ticks, boolean ice) { freeze(v, ticks, ice, false); }
+
+    void freeze(LivingEntity v, int ticks, boolean ice, boolean timeStop) {
         if (v instanceof ArmorStand) return;
+        v.setVelocity(new Vector(0, 0, 0));
+        if (timeStop) stopped.add(v.getUniqueId());
         if (v instanceof Player pl) {
             long until = System.currentTimeMillis() + ticks * 50L;
             frozenPlayers.merge(pl.getUniqueId(), until, Math::max);
@@ -427,19 +447,76 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         }.runTaskLater(this, ticks);
     }
 
-    // frozen players: no moving / jumping / acting (but they CAN be hit)
+    boolean isFrozenEntity(Entity e) {
+        if (e instanceof Player pl) return isFrozen(pl);
+        return frozenMobs.contains(e.getUniqueId());
+    }
+
+    // frozen players: cannot move at all (they can still turn their head) and take NO knockback
     @EventHandler
     public void onMove(PlayerMoveEvent e) {
         if (!isFrozen(e.getPlayer())) return;
         Location from = e.getFrom(), to = e.getTo();
         if (to == null) return;
-        to.setX(from.getX());
-        to.setZ(from.getZ());
-        if (to.getY() > from.getY()) to.setY(from.getY());
+        Location nt = from.clone();
+        nt.setYaw(to.getYaw());
+        nt.setPitch(to.getPitch());
+        e.setTo(nt);
     }
 
+    @EventHandler
+    public void onVelocity(PlayerVelocityEvent e) {
+        if (isFrozen(e.getPlayer())) e.setCancelled(true);   // no knockback on frozen players
+    }
+
+    // belt and braces: wipe any knockback a frozen entity still received from a hit
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFrozenHit(EntityDamageByEntityEvent e) {
+        Entity v = e.getEntity();
+        if (v instanceof LivingEntity && isFrozenEntity(v)) {
+            Bukkit.getScheduler().runTask(this, () -> { if (v.isValid()) v.setVelocity(new Vector(0, 0, 0)); });
+        }
+    }
+
+    // Temporal Stasis: time is frozen, so damage is stored and lands when time resumes
+    @EventHandler(priority = EventPriority.LOW)
+    public void onStoppedDamage(EntityDamageEvent e) {
+        UUID id = e.getEntity().getUniqueId();
+        if (!stopped.contains(id)) return;
+        e.setCancelled(true);
+        if (e instanceof EntityDamageByEntityEvent be) {
+            Entity d = be.getDamager();
+            if (d instanceof Projectile pr && pr.getShooter() instanceof Entity sh) d = sh;
+            if (d instanceof Player dp) {
+                pendingDmg.merge(id, e.getDamage(), Double::sum);
+                pendingBy.put(id, dp.getUniqueId());
+            }
+        }
+    }
+
+    void releaseStasis(Collection<UUID> ids) {
+        for (UUID id : ids) {
+            stopped.remove(id);
+            Double dmg = pendingDmg.remove(id);
+            UUID by = pendingBy.remove(id);
+            if (dmg == null || dmg <= 0) continue;
+            Entity en = Bukkit.getEntity(id);
+            if (!(en instanceof LivingEntity le) || le.isDead()) continue;
+            Player att = by == null ? null : Bukkit.getPlayer(by);
+            le.setNoDamageTicks(0);
+            if (att != null) le.damage(dmg, att); else le.damage(dmg);
+        }
+    }
+
+    // frozen players can't act at all
+    @EventHandler public void onFrozenInteract(PlayerInteractEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void onFrozenInteractEntity(PlayerInteractEntityEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void onFrozenDrop(PlayerDropItemEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
     @EventHandler public void onFrozenBreak(BlockBreakEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
     @EventHandler public void onFrozenPlace(BlockPlaceEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler public void onFrozenLaunch(ProjectileLaunchEvent e) {
+        if (e.getEntity().getShooter() instanceof Player pl && isFrozen(pl)) e.setCancelled(true);
+    }
 
     // ------------------------------------------------------------------
     // Ability triggers
@@ -461,7 +538,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                 if (k < 20) locked(p, "Divine Dash", 20, k);
                 else if (ready(p, "dash", 8)) divineDash(p);
             } else {
-                if (k < 5) locked(p, "Time Stop", 5, k);
+                if (k < 5) locked(p, "Temporal Stasis", 5, k);
                 else if (ready(p, "timestop", 60)) timeStop(p);
             }
         } else if (t == WType.SWORD) {
@@ -484,8 +561,8 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
             if (k < 30) locked(p, "Heaven's Wrath", 30, k);
             else if (ready(p, "wrath", 45)) heavensWrath(p);
         } else {
-            if (k < 2) locked(p, "Heaven's Wrath", 2, k);
-            else if (ready(p, "wrath", 45)) heavensWrath(p);
+            if (k < 2) locked(p, "Sword Rain", 2, k);
+            else if (ready(p, "rain", 30)) swordRain(p);
         }
     }
 
@@ -494,32 +571,66 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     // ------------------------------------------------------------------
     void timeStop(Player p) {
         final int ticks = 200; // 10 seconds
+        World w = p.getWorld();
+        List<UUID> affected = new ArrayList<>();
+        List<Runnable> restores = new ArrayList<>();
         for (Entity en : p.getNearbyEntities(60, 60, 60)) {
+            if (en instanceof ArmorStand) continue;
             if (en instanceof LivingEntity le) {
-                freeze(le, ticks, false);
+                freeze(le, ticks, false, true);
+                affected.add(le.getUniqueId());
                 if (le instanceof Player o) {
-                    o.showTitle(Title.title(c("<gray><bold>TIME STOPPED"), Component.empty()));
+                    o.showTitle(Title.title(c("<dark_aqua><bold>TEMPORAL STASIS"), c("<gray>Time has been frozen")));
                 }
-            } else if (en instanceof Projectile pr) {
-                Vector vel = pr.getVelocity();
-                pr.setGravity(false);
-                pr.setVelocity(new Vector(0, 0, 0));
-                new BukkitRunnable() {
-                    @Override public void run() {
-                        if (!pr.isValid()) return;
-                        pr.setGravity(true);
-                        pr.setVelocity(vel);
-                    }
-                }.runTaskLater(this, ticks);
+            } else if (en instanceof TNTPrimed tnt) {
+                int fuse = tnt.getFuseTicks();
+                Vector vel = tnt.getVelocity();
+                tnt.setGravity(false);
+                tnt.setVelocity(new Vector(0, 0, 0));
+                tnt.setFuseTicks(1_000_000);
+                restores.add(() -> { if (tnt.isValid()) { tnt.setGravity(true); tnt.setFuseTicks(fuse); tnt.setVelocity(vel); } });
+            } else if (en instanceof Projectile || en instanceof Item || en instanceof FallingBlock || en instanceof Vehicle) {
+                Vector vel = en.getVelocity();
+                en.setGravity(false);
+                en.setVelocity(new Vector(0, 0, 0));
+                restores.add(() -> { if (en.isValid()) { en.setGravity(true); en.setVelocity(vel); } });
             }
         }
-        p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_DEACTIVATE, 3f, 0.5f);
-        p.showTitle(Title.title(c("<gold><bold>ZA WARUDO"), c("<gray>Time stopped for 10 seconds")));
+        w.playSound(p.getLocation(), Sound.BLOCK_BEACON_DEACTIVATE, 3f, 0.5f);
+        w.playSound(p.getLocation(), Sound.ENTITY_WARDEN_SONIC_CHARGE, 2f, 1.5f);
+        p.showTitle(Title.title(c("<dark_aqua><bold>TEMPORAL STASIS"), c("<gray>Time is frozen for 10 seconds")));
+
+        // when the 10 seconds are up: time resumes, stored damage lands
+        new BukkitRunnable() {
+            @Override public void run() {
+                releaseStasis(affected);
+                for (Runnable r : restores) r.run();
+                w.playSound(p.getLocation(), Sound.BLOCK_BEACON_ACTIVATE, 3f, 1.5f);
+            }
+        }.runTaskLater(this, ticks);
+
+        // visuals: expanding shockwave ring, then a ticking clock aura on the caster
         new BukkitRunnable() {
             int t = 0;
             @Override public void run() {
-                if (t++ >= ticks || !p.isOnline()) { cancel(); return; }
-                if (t % 4 == 0) p.getWorld().spawnParticle(Particle.ENCHANT, p.getLocation().add(0, 1, 0), 20, 1.5, 1, 1.5, 0.5);
+                if (t >= ticks || !p.isOnline()) { cancel(); return; }
+                Location pl = p.getLocation();
+                if (t < 25) {
+                    double r = t * 1.6;
+                    for (int i = 0; i < 90; i++) {
+                        double a = i * Math.PI * 2 / 90;
+                        w.spawnParticle(Particle.END_ROD, pl.clone().add(Math.cos(a) * r, 0.3, Math.sin(a) * r), 1, 0, 0, 0, 0);
+                    }
+                }
+                if (t % 2 == 0) {
+                    double a = t * 0.3;
+                    w.spawnParticle(Particle.ELECTRIC_SPARK, pl.clone().add(Math.cos(a) * 1.6, 1.0 + Math.sin(t * 0.1) * 0.6, Math.sin(a) * 1.6), 3, 0.05, 0.05, 0.05, 0.02);
+                }
+                if (t % 20 == 0) {
+                    p.sendActionBar(c("<dark_aqua>Stasis: <white>" + ((ticks - t) / 20) + "s"));
+                    w.playSound(pl, Sound.BLOCK_NOTE_BLOCK_HAT, 1f, 0.5f);
+                }
+                t++;
             }
         }.runTaskTimer(this, 0, 1);
     }
@@ -611,67 +722,240 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     }
 
     // ------------------------------------------------------------------
-    // Heaven's Wrath (mace 30 kills / sword 2nd ability)
-    // Flying blocks are visual BlockDisplay entities -> nothing is destroyed.
+    // Sword: Sword Rain - giant swords fall from the sky (visual only, no block damage)
     // ------------------------------------------------------------------
-    void heavensWrath(Player p) {
-        World w = p.getWorld();
-        Location c0 = p.getLocation();
+    void swordRain(Player p) {
+        final int total = 18, interval = 3;
         Random rnd = new Random();
-        final int n = 22;
-        List<BlockDisplay> ds = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            int bx = c0.getBlockX() + rnd.nextInt(9) - 4, bz = c0.getBlockZ() + rnd.nextInt(9) - 4;
-            Block b = w.getHighestBlockAt(bx, bz);
-            Material m = (b.getType().isAir() || b.isLiquid() || !b.getType().isBlock()) ? Material.STONE : b.getType();
-            BlockDisplay bd = w.spawn(c0, BlockDisplay.class, x -> {
-                x.setBlock(m.createBlockData());
+        p.getWorld().playSound(p.getLocation(), Sound.ITEM_TRIDENT_THUNDER, 3f, 0.6f);
+        p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_POWER_SELECT, 2f, 0.7f);
+        new BukkitRunnable() {
+            int spawned = 0, t = 0;
+            @Override public void run() {
+                if (!p.isOnline() || p.isDead()) { cancel(); return; }
+                if (t++ % interval == 0) {
+                    dropSword(p, pickTarget(p, rnd, spawned));
+                    spawned++;
+                }
+                if (spawned >= total) cancel();
+            }
+        }.runTaskTimer(this, 0, 1);
+    }
+
+    Location pickTarget(Player p, Random rnd, int n) {
+        Location c = p.getLocation();
+        List<LivingEntity> foes = new ArrayList<>();
+        for (Entity en : p.getNearbyEntities(14, 8, 14)) {
+            if (!(en instanceof LivingEntity le) || en instanceof ArmorStand) continue;
+            if (le instanceof Player o && (o.getGameMode() == GameMode.SPECTATOR || o.getGameMode() == GameMode.CREATIVE)) continue;
+            foes.add(le);
+        }
+        if (!foes.isEmpty() && n % 3 != 2) {
+            return foes.get(rnd.nextInt(foes.size())).getLocation();
+        }
+        double a = rnd.nextDouble() * Math.PI * 2, r = 3 + rnd.nextDouble() * 9;
+        double x = c.getX() + Math.cos(a) * r, z = c.getZ() + Math.sin(a) * r;
+        double y = c.getY();
+        World w = c.getWorld();
+        for (int yy = c.getBlockY() + 2; yy > c.getBlockY() - 12; yy--) {
+            if (w.getBlockAt((int) Math.floor(x), yy, (int) Math.floor(z)).getType().isSolid()) { y = yy + 1; break; }
+        }
+        return new Location(w, x, y, z);
+    }
+
+    void dropSword(Player p, Location land) {
+        World w = land.getWorld();
+        final float scale = 7f;
+        final double half = 0.575 * scale;           // sprite centre -> blade tip
+        final double startY = land.getY() + half + 28;
+        final double endY = land.getY() + half;
+        Location spawn = new Location(w, land.getX(), startY, land.getZ());
+        List<ItemDisplay> parts = new ArrayList<>();
+        for (int k = 0; k < 2; k++) {                // two crossed planes so it looks 3D from every side
+            final int kk = k;
+            ItemDisplay d = w.spawn(spawn, ItemDisplay.class, x -> {
+                x.setItemStack(new ItemStack(Material.NETHERITE_SWORD));
                 x.setPersistent(false);
                 x.setTeleportDuration(1);
-                x.setTransformation(new Transformation(new Vector3f(-0.35f, -0.35f, -0.35f),
-                        new AxisAngle4f(), new Vector3f(0.7f, 0.7f, 0.7f), new AxisAngle4f()));
+                x.setBrightness(new Display.Brightness(15, 15));
+                Quaternionf rot = new Quaternionf().rotateY((float) Math.toRadians(90 * kk)).rotateZ((float) Math.toRadians(225));
+                x.setTransformation(new Transformation(new Vector3f(), rot, new Vector3f(scale, scale, scale), new Quaternionf()));
             });
-            ds.add(bd);
-            tempEntities.add(bd);
+            tempEntities.add(d);
+            parts.add(d);
         }
-        w.playSound(c0, Sound.ENTITY_WARDEN_SONIC_CHARGE, 3f, 0.8f);
+        Particle.DustOptions red = new Particle.DustOptions(Color.fromRGB(255, 70, 70), 1.4f);
+        new BukkitRunnable() {
+            double y = startY;
+            boolean landed = false;
+            int stuck = 0;
+            @Override public void run() {
+                if (!landed) {
+                    y -= 2.4;
+                    // warning ring on the ground
+                    for (int i = 0; i < 24; i++) {
+                        double a = i * Math.PI * 2 / 24;
+                        w.spawnParticle(Particle.DUST, land.clone().add(Math.cos(a) * 3.5, 0.15, Math.sin(a) * 3.5), 1, 0, 0, 0, 0, red);
+                    }
+                    if (y <= endY) {
+                        y = endY;
+                        landed = true;
+                        impact();
+                    }
+                    for (ItemDisplay d : parts) d.teleport(new Location(w, land.getX(), y, land.getZ()));
+                } else if (++stuck > 14) {
+                    for (ItemDisplay d : parts) { tempEntities.remove(d); if (d.isValid()) d.remove(); }
+                    cancel();
+                }
+            }
+            void impact() {
+                w.playSound(land, Sound.ENTITY_GENERIC_EXPLODE, 3f, 0.8f);
+                w.playSound(land, Sound.ITEM_MACE_SMASH_GROUND_HEAVY, 3f, 0.7f);
+                w.spawnParticle(Particle.EXPLOSION_EMITTER, land.clone().add(0, 0.5, 0), 1);
+                w.spawnParticle(Particle.CRIT, land.clone().add(0, 0.5, 0), 70, 1.5, 0.3, 1.5, 0.6);
+                w.spawnParticle(Particle.CLOUD, land.clone().add(0, 0.3, 0), 30, 1.5, 0.2, 1.5, 0.1);
+                w.spawnParticle(Particle.ELECTRIC_SPARK, land.clone().add(0, 0.5, 0), 40, 1.5, 0.5, 1.5, 0.3);
+                for (Entity en : w.getNearbyEntities(land, 3.5, 5, 3.5)) {
+                    if (!(en instanceof LivingEntity le)) continue;
+                    double dx = le.getLocation().getX() - land.getX(), dz = le.getLocation().getZ() - land.getZ();
+                    if (Math.hypot(dx, dz) > 3.5) continue;
+                    hit(p, le, RAW_6_HEARTS);
+                    Vector kb = new Vector(dx, 0, dz);
+                    if (kb.lengthSquared() > 0) kb.normalize();
+                    le.setVelocity(kb.multiply(0.5).setY(0.45));
+                }
+            }
+        }.runTaskTimer(this, 0, 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Heaven's Wrath (mace, 30 kills)
+    //   charge: golden energy converges, blocks spiral up, a beam of light
+    //           shoots into the sky
+    //   slam:   huge shockwave + lightning ring + blocks blast outward
+    // Flying blocks are visual BlockDisplay entities -> nothing is destroyed.
+    // ------------------------------------------------------------------
+    void placeBlock(BlockDisplay d, Location l, float size, double spin) {
+        Quaternionf q = new Quaternionf().rotationXYZ((float) spin, (float) (spin * 0.7), (float) (spin * 0.4));
+        Vector3f tr = new Vector3f(size / 2f, size / 2f, size / 2f);
+        q.transform(tr);
+        tr.negate();
+        d.setInterpolationDelay(0);
+        d.setInterpolationDuration(1);
+        d.setTransformation(new Transformation(tr, q, new Vector3f(size, size, size), new Quaternionf()));
+        d.teleport(l);
+    }
+
+    void ring(World w, Location c, double r, int pts, Particle.DustOptions dust) {
+        for (int i = 0; i < pts; i++) {
+            double a = i * Math.PI * 2 / pts;
+            w.spawnParticle(Particle.DUST, c.clone().add(Math.cos(a) * r, 0, Math.sin(a) * r), 1, 0, 0, 0, 0, dust);
+        }
+    }
+
+    void heavensWrath(Player p) {
+        World w = p.getWorld();
+        Random rnd = new Random();
+        final int n = 30, charge = 45, total = 78;
+        final double[] ang = new double[n], rad = new double[n], baseH = new double[n], spin = new double[n];
+        final float[] size = new float[n];
+        final BlockDisplay[] ds = new BlockDisplay[n];
+        final Location[] pos = new Location[n];
+        final Vector[] vel = new Vector[n];
+        Location c0 = p.getLocation();
+        for (int i = 0; i < n; i++) {
+            ang[i] = rnd.nextDouble() * Math.PI * 2;
+            rad[i] = 2.5 + rnd.nextDouble() * 4.5;
+            baseH[i] = 0.3 + rnd.nextDouble() * 3.0;
+            size[i] = 0.45f + rnd.nextFloat() * 0.8f;
+            spin[i] = 0.12 + rnd.nextDouble() * 0.25;
+            Block b = w.getHighestBlockAt((int) Math.floor(c0.getX() + Math.cos(ang[i]) * rad[i]),
+                                          (int) Math.floor(c0.getZ() + Math.sin(ang[i]) * rad[i]));
+            Material m = b.getType();
+            if (!m.isSolid() || !m.isOccluding()) m = Material.STONE;
+            final Material fm = m;
+            ds[i] = w.spawn(c0, BlockDisplay.class, x -> {
+                x.setBlock(fm.createBlockData());
+                x.setPersistent(false);
+                x.setTeleportDuration(1);
+            });
+            tempEntities.add(ds[i]);
+            pos[i] = c0.clone();
+        }
+        Particle.DustOptions gold = new Particle.DustOptions(Color.fromRGB(255, 200, 40), 1.6f);
+        Particle.DustOptions white = new Particle.DustOptions(Color.fromRGB(255, 255, 255), 1.3f);
+        w.playSound(c0, Sound.BLOCK_BEACON_POWER_SELECT, 3f, 0.5f);
+        w.playSound(c0, Sound.ENTITY_WARDEN_SONIC_CHARGE, 3f, 0.6f);
 
         new BukkitRunnable() {
             int t = 0;
-            final List<Vector> outward = new ArrayList<>();
             @Override public void run() {
-                if (!p.isOnline()) { cleanup(); return; }
+                if (!p.isOnline() || p.isDead()) { cleanup(); return; }
                 Location pl = p.getLocation();
-                if (t < 60) {
-                    for (int i = 0; i < ds.size(); i++) {
-                        double ang = t * 0.2 + i * (2 * Math.PI / ds.size());
-                        double r = 2.5 + (i % 3) * 0.7;
-                        double h = 1 + (i % 4) * 0.5 + Math.sin(t * 0.1 + i) * 0.3;
-                        ds.get(i).teleport(pl.clone().add(Math.cos(ang) * r, h, Math.sin(ang) * r));
+                if (t < charge) {
+                    double prog = t / (double) charge;
+                    for (int i = 0; i < n; i++) {
+                        double a = ang[i] + t * (0.09 + i * 0.0015);
+                        double r = rad[i] * (1.0 - 0.35 * prog);
+                        double h = baseH[i] + prog * (2.0 + (i % 5) * 0.7);
+                        pos[i] = pl.clone().add(Math.cos(a) * r, h, Math.sin(a) * r);
+                        placeBlock(ds[i], pos[i], size[i], t * spin[i] + i);
                     }
-                } else if (t == 60) {
-                    w.playSound(pl, Sound.ENTITY_GENERIC_EXPLODE, 4f, 0.6f);
-                    w.playSound(pl, Sound.ENTITY_LIGHTNING_BOLT_THUNDER, 4f, 0.8f);
-                    w.spawnParticle(Particle.EXPLOSION_EMITTER, pl.clone().add(0, 1, 0), 3, 1, 0.5, 1, 0);
-                    for (Entity en : p.getNearbyEntities(8, 4, 8)) {
+                    ring(w, pl.clone().add(0, 0.15, 0), 9 * (1 - prog) + 1.5, 40, gold);
+                    ring(w, pl.clone().add(0, 0.15, 0), 5 * (1 - prog) + 1.0, 28, white);
+                    for (int k = 0; k < 3; k++) {
+                        double a2 = t * 0.35 + k * 2.094, hh = (t * 0.3) % 6;
+                        w.spawnParticle(Particle.END_ROD, pl.clone().add(Math.cos(a2) * 1.3, hh, Math.sin(a2) * 1.3), 1, 0, 0, 0, 0);
+                    }
+                    if (t % 2 == 0) {
+                        for (int y = 2; y < 40; y += 2) {
+                            w.spawnParticle(Particle.END_ROD, pl.clone().add(0, y, 0), 1, 0.12, 0, 0.12, 0);
+                        }
+                    }
+                    if (t % 9 == 0) w.playSound(pl, Sound.BLOCK_BEACON_AMBIENT, 2f, 0.6f + (float) prog);
+                } else if (t == charge) {
+                    // ---------------- SLAM ----------------
+                    for (Entity en : p.getNearbyEntities(9, 5, 9)) {
                         if (!(en instanceof LivingEntity le)) continue;
+                        double dx = le.getLocation().getX() - pl.getX(), dz = le.getLocation().getZ() - pl.getZ();
+                        if (Math.hypot(dx, dz) > 9) continue;
                         hit(p, le, RAW_8_HEARTS);
-                        Vector kb = le.getLocation().toVector().subtract(pl.toVector()).setY(0);
+                        Vector kb = new Vector(dx, 0, dz);
                         if (kb.lengthSquared() > 0) kb.normalize();
-                        le.setVelocity(kb.multiply(1.2).setY(0.6));
+                        le.setVelocity(kb.multiply(1.4).setY(0.75));
                     }
-                    for (BlockDisplay bd : ds) {
-                        Vector v = bd.getLocation().toVector().subtract(pl.toVector()).setY(0.3);
-                        if (v.lengthSquared() == 0) v = new Vector(rnd.nextDouble() - 0.5, 0.3, rnd.nextDouble() - 0.5);
-                        outward.add(v.normalize().multiply(0.9));
+                    w.playSound(pl, Sound.ENTITY_GENERIC_EXPLODE, 4f, 0.5f);
+                    w.playSound(pl, Sound.ITEM_MACE_SMASH_GROUND_HEAVY, 4f, 0.6f);
+                    w.playSound(pl, Sound.ENTITY_WARDEN_SONIC_BOOM, 3f, 0.8f);
+                    w.spawnParticle(Particle.EXPLOSION_EMITTER, pl.clone().add(0, 0.5, 0), 2, 1, 0.3, 1, 0);
+                    w.spawnParticle(Particle.SONIC_BOOM, pl.clone().add(0, 1, 0), 1);
+                    w.spawnParticle(Particle.END_ROD, pl.clone().add(0, 1, 0), 150, 1.2, 1.2, 1.2, 0.45);
+                    for (int i = 0; i < 6; i++) {          // ring of cosmetic lightning
+                        double a = i * Math.PI / 3;
+                        w.strikeLightningEffect(pl.clone().add(Math.cos(a) * 6, 0, Math.sin(a) * 6));
                     }
-                } else if (t < 72) {
-                    double radius = (t - 60) * 0.75;
-                    for (int i = 0; i < 40; i++) {
-                        double ang = i * Math.PI * 2 / 40;
-                        w.spawnParticle(Particle.CLOUD, pl.clone().add(Math.cos(ang) * radius, 0.2, Math.sin(ang) * radius), 1, 0, 0, 0, 0);
+                    for (int i = 0; i < n; i++) {
+                        Vector out = pos[i].toVector().subtract(pl.toVector()).setY(0);
+                        if (out.lengthSquared() < 0.01) out = new Vector(rnd.nextDouble() - 0.5, 0, rnd.nextDouble() - 0.5);
+                        vel[i] = out.normalize().multiply(0.55 + rnd.nextDouble() * 0.7).setY(0.6 + rnd.nextDouble() * 0.5);
                     }
-                    for (int i = 0; i < ds.size(); i++) ds.get(i).teleport(ds.get(i).getLocation().add(outward.get(i)));
+                } else if (t < total) {
+                    // ---------------- AFTERMATH ----------------
+                    double r = (t - charge) * 0.65;
+                    ring(w, pl.clone().add(0, 0.2, 0), r, 90, gold);
+                    ring(w, pl.clone().add(0, 0.2, 0), Math.max(0, r - 1.2), 70, white);
+                    if (t % 2 == 0) {
+                        for (int i = 0; i < 30; i++) {
+                            double a = i * Math.PI * 2 / 30;
+                            w.spawnParticle(Particle.CLOUD, pl.clone().add(Math.cos(a) * r, 0.3, Math.sin(a) * r), 1, 0.1, 0.1, 0.1, 0.02);
+                        }
+                    }
+                    for (int i = 0; i < n; i++) {
+                        pos[i].add(vel[i]);
+                        vel[i].setY(vel[i].getY() - 0.08);
+                        placeBlock(ds[i], pos[i], size[i], (t * 0.4 + i) * 0.5);
+                        if (t % 3 == 0) w.spawnParticle(Particle.CLOUD, pos[i], 1, 0.1, 0.1, 0.1, 0.01);
+                    }
                 } else { cleanup(); return; }
                 t++;
             }
