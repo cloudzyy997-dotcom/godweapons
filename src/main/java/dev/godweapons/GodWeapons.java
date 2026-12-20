@@ -36,6 +36,8 @@ import org.bukkit.inventory.*;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Transformation;
@@ -70,6 +72,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     static final double RAW_4_HEARTS = 41.7;   // ->  8 damage vs maxed netherite
     static final double RAW_6_HEARTS = 53.2;   // -> 12 damage vs maxed netherite (each falling sword)
     static final boolean LIGHTNING_ON_MOB_KILLS = false; // lightning always strikes when you kill a PLAYER
+    static final int MACE_DEBUFF_TICKS = 100;  // Blindness III + Slowness III on every mace hit
     static final double BONUS_ATTACK_DAMAGE = 2.0;
 
     enum WType { SPEAR, MACE, SWORD }
@@ -86,7 +89,9 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
     static final MiniMessage MM = MiniMessage.miniMessage();
 
     static final class MenuHolder implements InventoryHolder {
-        @Override public Inventory getInventory() { return null; }
+        int page = 0;
+        Inventory inv;
+        @Override public Inventory getInventory() { return inv; }
     }
 
     // ------------------------------------------------------------------
@@ -250,6 +255,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                     lore.add(c(line(k, 5, "Temporal Stasis (10s)", "Right-click")));
                     lore.add(c(line(k, 20, "Divine Dash", "Shift + Right-click")));
                     lore.add(c(line(k, 30, "Heaven's Wrath", "F")));
+                    lore.add(c("<gray>Every hit: <white>Blindness III + Slowness III <gray>(5s)"));
                     lore.add(c("<gray>Unbreakable"));
                 }
                 case SWORD -> {
@@ -298,41 +304,184 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
             return true;
         }
         if (!(s instanceof Player p)) { s.sendMessage("Players only."); return true; }
-        Inventory inv = Bukkit.createInventory(new MenuHolder(), 27, c("<dark_purple><bold>God Weapons"));
-        ItemStack filler = new ItemStack(Material.BLACK_STAINED_GLASS_PANE);
-        filler.editMeta(m -> m.displayName(Component.empty()));
-        for (int i = 0; i < 27; i++) inv.setItem(i, filler);
-        inv.setItem(11, icon(WType.SPEAR));
-        inv.setItem(13, icon(WType.MACE));
-        inv.setItem(15, icon(WType.SWORD));
+        MenuHolder h = new MenuHolder();
+        Inventory inv = Bukkit.createInventory(h, 54, c("<gradient:#ff9a00:#ffdd00><bold>God Weapons"));
+        h.inv = inv;
+        renderMenu(inv, 0);
         p.openInventory(inv);
+        p.playSound(p.getLocation(), Sound.BLOCK_ENDER_CHEST_OPEN, 0.8f, 1.4f);
         return true;
     }
 
-    ItemStack icon(WType t) {
-        ItemStack it = create(t);
-        it.editMeta(m -> {
-            List<Component> l = new ArrayList<>(Objects.requireNonNull(m.lore()));
-            l.add(Component.empty());
-            l.add(c("<yellow>Click to receive"));
-            m.lore(l);
+    // ------------------------------------------------------------------
+    // Menu: 54-slot dashboard. Sidebar tabs on the left, content on the right.
+    // ------------------------------------------------------------------
+    ItemStack pane(Material m) {
+        ItemStack it = new ItemStack(m);
+        it.editMeta(x -> { x.displayName(Component.empty()); x.setHideTooltip(true); });
+        return it;
+    }
+
+    ItemStack btn(Material m, String name, String... lore) {
+        ItemStack it = new ItemStack(m);
+        it.editMeta(x -> {
+            x.displayName(c(name));
+            List<Component> l = new ArrayList<>();
+            for (String line : lore) l.add(c(line));
+            x.lore(l);
+            x.addItemFlags(ItemFlag.values());
         });
         return it;
     }
 
-    @EventHandler
-    public void onMenuClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof MenuHolder)) return;
-        e.setCancelled(true);
-        if (!(e.getWhoClicked() instanceof Player p)) return;
-        if (e.getClickedInventory() != e.getView().getTopInventory()) return;
-        WType t = switch (e.getSlot()) { case 11 -> WType.SPEAR; case 13 -> WType.MACE; case 15 -> WType.SWORD; default -> null; };
-        if (t == null) return;
+    ItemStack tab(Material m, String name, String sub, boolean selected) {
+        ItemStack it = btn(m, (selected ? "<yellow>\u25B6 " : "") + name, sub, "",
+                selected ? "<green>Currently open" : "<yellow>Click to open");
+        if (selected) it.editMeta(x -> x.setEnchantmentGlintOverride(true));
+        return it;
+    }
+
+    ItemStack weaponCard(WType t, String... lore) {
+        ItemStack it = create(t);
+        it.editMeta(x -> {
+            List<Component> l = new ArrayList<>();
+            for (String line : lore) l.add(c(line));
+            x.lore(l);
+        });
+        return it;
+    }
+
+    String accent(WType t) {
+        return switch (t) { case SPEAR -> "<aqua>"; case MACE -> "<gold>"; case SWORD -> "<red>"; };
+    }
+
+    Material accentPane(WType t) {
+        return switch (t) {
+            case SPEAR -> Material.LIGHT_BLUE_STAINED_GLASS_PANE;
+            case MACE -> Material.ORANGE_STAINED_GLASS_PANE;
+            case SWORD -> Material.RED_STAINED_GLASS_PANE;
+        };
+    }
+
+    Material baseMat(WType t) {
+        return switch (t) { case SPEAR -> spearMaterial(); case MACE -> Material.MACE; case SWORD -> Material.NETHERITE_SWORD; };
+    }
+
+    String weaponName(WType t) {
+        return switch (t) { case SPEAR -> "God Spear"; case MACE -> "God Mace"; case SWORD -> "God Sword"; };
+    }
+
+    List<ItemStack> abilityIcons(WType t) {
+        List<ItemStack> l = new ArrayList<>();
+        switch (t) {
+            case SPEAR -> {
+                l.add(btn(Material.ARROW, "<aqua><bold>Lunge", "<gray>Unlocks: <white>every 2 kills", "", "<gray>+1 Lunge level per 2 kills (max 5)", "<gray>+1 block of reach per level"));
+                l.add(btn(Material.BLUE_ICE, "<aqua><bold>Frozen Prison", "<gray>Trigger: <white>every 3rd hit", "", "<gray>Freezes the target in ice for 3s.", "<gray>No movement, no knockback,", "<gray>but you can hit through the ice."));
+                l.add(btn(Material.ANVIL, "<aqua><bold>Unbreakable", "<gray>This spear never loses durability."));
+            }
+            case MACE -> {
+                l.add(btn(Material.ENCHANTED_BOOK, "<gold><bold>Density & Breach", "<gray>Unlocks: <white>every 5 kills", "", "<gray>+1 Density and +1 Breach per level", "<gray>Max Density 5, max Breach 4"));
+                l.add(btn(Material.CLOCK, "<gold><bold>Temporal Stasis", "<gray>Unlocks: <white>5 kills", "<gray>Use: <white>Right-click", "", "<gray>Freezes time for 10 seconds.", "<gray>Everything within 60 blocks stops."));
+                l.add(btn(Material.FEATHER, "<gold><bold>Divine Dash", "<gray>Unlocks: <white>20 kills", "<gray>Use: <white>Shift + Right-click", "", "<gray>Dash about 10 blocks forward."));
+                l.add(btn(Material.LIGHTNING_ROD, "<gold><bold>Heaven's Wrath", "<gray>Unlocks: <white>30 kills", "<gray>Use: <white>F (swap hand)", "", "<gray>Charged slam and a huge shockwave:", "<gray>8 hearts vs maxed netherite armor.", "<gray>Flying blocks never grief."));
+                l.add(btn(Material.WITHER_ROSE, "<gold><bold>Crippling Hits", "<gray>Passive", "", "<gray>Every hit gives Blindness III", "<gray>and Slowness III for 5 seconds."));
+            }
+            case SWORD -> {
+                l.add(btn(Material.SHIELD, "<red><bold>Shield Breaker", "<gray>Passive", "", "<gray>Acts as an axe: disables shields.", "<gray>Swings at sword speed."));
+                l.add(btn(Material.GRINDSTONE, "<red><bold>Giant Spinning Sword", "<gray>Unlocks: <white>1 kill", "<gray>Use: <white>Right-click", "", "<gray>A giant blade spins around you.", "<gray>4 hearts per hit vs maxed armor."));
+                l.add(btn(Material.TRIDENT, "<red><bold>Sword Rain", "<gray>Unlocks: <white>2 kills", "<gray>Use: <white>F (swap hand)", "", "<gray>Giant swords fall from the sky.", "<gray>6 hearts per sword vs maxed armor."));
+            }
+        }
+        return l;
+    }
+
+    void renderMenu(Inventory inv, int page) {
+        inv.clear();
+        ItemStack dark = pane(Material.BLACK_STAINED_GLASS_PANE), bg = pane(Material.GRAY_STAINED_GLASS_PANE);
+        for (int i = 0; i < 54; i++) inv.setItem(i, (i % 9) < 2 ? dark : bg);
+
+        inv.setItem(0, tab(Material.NETHER_STAR, "<white><bold>Home", "<gray>All weapons at a glance", page == 0));
+        inv.setItem(9, tab(baseMat(WType.SPEAR), "<aqua><bold>God Spear", "<gray>Lunge and Frozen Prison", page == 1));
+        inv.setItem(18, tab(baseMat(WType.MACE), "<gold><bold>God Mace", "<gray>Stasis, Dash and Wrath", page == 2));
+        inv.setItem(27, tab(baseMat(WType.SWORD), "<red><bold>God Sword", "<gray>Spin and Sword Rain", page == 3));
+        inv.setItem(45, btn(Material.BARRIER, "<red><bold>Close", "<gray>Close this menu"));
+
+        if (page == 0) {
+            inv.setItem(2, btn(Material.NETHER_STAR, "<gradient:#ff9a00:#ffdd00><bold>God Weapons",
+                    "<gray>Three god-tier weapons that", "<gray>grow stronger with every kill.", "", "<yellow>Pick a weapon to see its abilities."));
+            String[][] tags = {
+                    {"<gray>Reach grows with kills.", "<gray>Every 3rd hit freezes the target."},
+                    {"<gray>Levels up every 5 kills.", "<gray>Stops time and calls down wrath."},
+                    {"<gray>Axe that breaks shields.", "<gray>Spins, and rains swords."}};
+            WType[] ts = WType.values();
+            for (int r = 0; r < 3; r++) {
+                WType t = ts[r];
+                int base = (r + 1) * 9 + 2;
+                inv.setItem(base, weaponCard(t, tags[r][0], tags[r][1], "", "<yellow>Click to open"));
+                List<ItemStack> ab = abilityIcons(t);
+                int off = (t == WType.MACE) ? 1 : 0;
+                for (int k = 0; k < 3 && off + k < ab.size(); k++) inv.setItem(base + 1 + k, ab.get(off + k));
+            }
+            inv.setItem(49, btn(Material.WRITTEN_BOOK, "<yellow><bold>How it works",
+                    "<gray>Kill things while holding a weapon", "<gray>to level it up and unlock abilities.", "",
+                    "<gray>Killing a <white>player<gray> strikes lightning", "<gray>on the spot where they fell.", "",
+                    "<gray>Use the resource pack for the", "<gray>animated weapon textures."));
+        } else {
+            WType t = WType.values()[page - 1];
+            String ac = accent(t);
+            ItemStack accentPane = pane(accentPane(t));
+            for (int col = 2; col < 9; col++) inv.setItem(col, accentPane);
+            inv.setItem(2, btn(baseMat(t), ac + "<bold>" + weaponName(t), "<gray>Abilities and how to use them."));
+            List<ItemStack> ab = abilityIcons(t);
+            for (int i = 0; i < ab.size() && i < 5; i++) inv.setItem((i + 1) * 9 + 2, ab.get(i));
+            // showcase frame
+            for (int r = 1; r <= 3; r++) for (int col = 5; col <= 7; col++) inv.setItem(r * 9 + col, accentPane);
+            ItemStack show = create(t);
+            show.editMeta(x -> {
+                List<Component> l = new ArrayList<>(Objects.requireNonNull(x.lore()));
+                l.add(Component.empty());
+                l.add(c("<green><bold>\u25B6 Click to receive"));
+                x.lore(l);
+            });
+            inv.setItem(24, show);
+            inv.setItem(42, btn(Material.EMERALD, "<green><bold>Receive " + weaponName(t),
+                    "<gray>Adds a fresh copy to your inventory."));
+        }
+    }
+
+    void give(Player p, WType t) {
         ItemStack item = create(t);
         Map<Integer, ItemStack> left = p.getInventory().addItem(item);
         left.values().forEach(i -> p.getWorld().dropItemNaturally(p.getLocation(), i));
         p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.2f);
-        p.sendMessage(c("<gold>You received the <white>God " + t.name().charAt(0) + t.name().substring(1).toLowerCase() + "<gold>!"));
+        p.sendMessage(c("<gold>You received the <white>" + weaponName(t) + "<gold>!"));
+    }
+
+    @EventHandler
+    public void onMenuClick(InventoryClickEvent e) {
+        if (!(e.getView().getTopInventory().getHolder() instanceof MenuHolder h)) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player p)) return;
+        if (e.getClickedInventory() != e.getView().getTopInventory()) return;
+        int slot = e.getSlot(), page = h.page;
+        if (slot == 45) { p.closeInventory(); return; }
+        int target = page;
+        if (slot == 0) target = 0;
+        else if (slot == 9) target = 1;
+        else if (slot == 18) target = 2;
+        else if (slot == 27) target = 3;
+        else if (page == 0) {
+            int row = slot / 9, col = slot % 9;
+            if (row >= 1 && row <= 3 && col >= 2 && col <= 5) target = row;
+        } else if (slot == 24 || slot == 42) {
+            give(p, WType.values()[page - 1]);
+            return;
+        }
+        if (target != page) {
+            h.page = target;
+            renderMenu(h.inv, target);
+            p.playSound(p.getLocation(), Sound.UI_BUTTON_CLICK, 0.8f, 1.3f);
+        }
     }
 
     @EventHandler
@@ -399,7 +548,14 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         if (!(e.getDamager() instanceof Player p)) return;
         if (isFrozen(p)) { e.setCancelled(true); return; }
         if (!(e.getEntity() instanceof LivingEntity v)) return;
-        if (typeOf(p.getInventory().getItemInMainHand()) != WType.SPEAR) return;
+        WType held = typeOf(p.getInventory().getItemInMainHand());
+        if (held == WType.MACE) {
+            v.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, MACE_DEBUFF_TICKS, 2));
+            v.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, MACE_DEBUFF_TICKS, 2));
+            v.getWorld().spawnParticle(Particle.SMOKE, v.getLocation().add(0, 1, 0), 25, 0.3, 0.5, 0.3, 0.02);
+            return;
+        }
+        if (held != WType.SPEAR) return;
         int n = spearHits.merge(p.getUniqueId(), 1, Integer::sum);
         if (n % 3 == 0) {
             freeze(v, 60, true);
@@ -437,14 +593,36 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                     new AxisAngle4f(), new Vector3f((float) w, (float) h, (float) w), new AxisAngle4f()));
         });
         tempEntities.add(shell);
-        v.getWorld().spawnParticle(Particle.SNOWFLAKE, v.getLocation().add(0, 1, 0), 40, 0.5, 0.8, 0.5, 0.02);
+        v.getWorld().spawnParticle(Particle.SNOWFLAKE, v.getLocation().add(0, 1, 0), 60, 0.6, 0.9, 0.6, 0.03);
+        v.getWorld().spawnParticle(Particle.BLOCK, v.getLocation().add(0, 1, 0), 40, 0.5, 0.8, 0.5, 0.1, Material.BLUE_ICE.createBlockData());
+        v.getWorld().playSound(v.getLocation(), Sound.BLOCK_GLASS_PLACE, 1.5f, 0.6f);
         new BukkitRunnable() {
+            int t = 0;
             @Override public void run() {
-                tempEntities.remove(shell);
-                if (shell.isValid()) shell.remove();
-                if (v.isValid()) v.setFreezeTicks(0);
+                if (!v.isValid() || t >= ticks) {
+                    tempEntities.remove(shell);
+                    if (shell.isValid()) shell.remove();
+                    if (v.isValid()) {
+                        v.setFreezeTicks(0);
+                        Location l = v.getLocation().add(0, v.getHeight() / 2, 0);
+                        v.getWorld().spawnParticle(Particle.BLOCK, l, 80, 0.5, 0.8, 0.5, 0.15, Material.ICE.createBlockData());
+                        v.getWorld().spawnParticle(Particle.SNOWFLAKE, l, 30, 0.5, 0.8, 0.5, 0.1);
+                        v.getWorld().playSound(l, Sound.BLOCK_GLASS_BREAK, 1.5f, 0.8f);
+                    }
+                    cancel();
+                    return;
+                }
+                if (t % 2 == 0) {
+                    double a = t * 0.5;
+                    Location l = v.getLocation();
+                    for (int k = 0; k < 3; k++) {
+                        double aa = a + k * 2.094, hh = (t * 0.07 + k * 0.6) % v.getHeight();
+                        v.getWorld().spawnParticle(Particle.SNOWFLAKE, l.clone().add(Math.cos(aa) * (v.getWidth() + 0.3), hh, Math.sin(aa) * (v.getWidth() + 0.3)), 1, 0, 0, 0, 0);
+                    }
+                }
+                t++;
             }
-        }.runTaskLater(this, ticks);
+        }.runTaskTimer(this, 0, 1);
     }
 
     boolean isFrozenEntity(Entity e) {
@@ -626,6 +804,22 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                     double a = t * 0.3;
                     w.spawnParticle(Particle.ELECTRIC_SPARK, pl.clone().add(Math.cos(a) * 1.6, 1.0 + Math.sin(t * 0.1) * 0.6, Math.sin(a) * 1.6), 3, 0.05, 0.05, 0.05, 0.02);
                 }
+                {   // clock face on the ground around the caster, with two sweeping hands
+                    Particle.DustOptions clk = new Particle.DustOptions(Color.fromRGB(255, 215, 90), 1.2f);
+                    Location g = pl.clone().add(0, 0.1, 0);
+                    for (int i = 0; i < 12; i++) {
+                        double a = i * Math.PI / 6;
+                        w.spawnParticle(Particle.DUST, g.clone().add(Math.cos(a) * 3.2, 0, Math.sin(a) * 3.2), 1, 0, 0, 0, 0, clk);
+                        w.spawnParticle(Particle.DUST, g.clone().add(Math.cos(a) * 2.9, 0, Math.sin(a) * 2.9), 1, 0, 0, 0, 0, clk);
+                    }
+                    double minute = -t * 0.12, hour = -t * 0.01;
+                    for (int i = 1; i <= 8; i++) {
+                        w.spawnParticle(Particle.DUST, g.clone().add(Math.cos(minute) * i * 0.38, 0, Math.sin(minute) * i * 0.38), 1, 0, 0, 0, 0, clk);
+                    }
+                    for (int i = 1; i <= 5; i++) {
+                        w.spawnParticle(Particle.DUST, g.clone().add(Math.cos(hour) * i * 0.4, 0, Math.sin(hour) * i * 0.4), 1, 0, 0, 0, 0, clk);
+                    }
+                }
                 if (t % 20 == 0) {
                     p.sendActionBar(c("<dark_aqua>Stasis: <white>" + ((ticks - t) / 20) + "s"));
                     w.playSound(pl, Sound.BLOCK_NOTE_BLOCK_HAT, 1f, 0.5f);
@@ -642,23 +836,43 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
         Vector dir = p.getLocation().getDirection().clone();
         dir.setY(dir.getY() * 0.3);
         dir.normalize();
-        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_FLAP, 1.5f, 1.5f);
+        World w = p.getWorld();
+        Particle.DustOptions gold = new Particle.DustOptions(Color.fromRGB(255, 210, 60), 1.8f);
+        Particle.DustOptions white = new Particle.DustOptions(Color.fromRGB(255, 255, 255), 1.4f);
+        w.playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_FLAP, 1.5f, 1.5f);
+        w.playSound(p.getLocation(), Sound.ITEM_TRIDENT_RIPTIDE_3, 2f, 1.2f);
+        w.spawnParticle(Particle.SONIC_BOOM, p.getLocation().add(0, 1, 0), 1);
+        ring(w, p.getLocation().add(0, 0.2, 0), 1.5, 24, gold);
+        ring(w, p.getLocation().add(0, 0.2, 0), 2.5, 36, white);
         new BukkitRunnable() {
             int i = 0;
             @Override public void run() {
-                if (!p.isOnline() || p.isDead() || i++ >= 5) { cancel(); return; }
+                if (!p.isOnline() || p.isDead() || i++ >= 5) { finish(); return; }
                 Location from = p.getLocation();
                 Location eye = from.clone().add(0, 1, 0);
-                RayTraceResult r = p.getWorld().rayTraceBlocks(eye, dir, 2.0, FluidCollisionMode.NEVER, true);
+                RayTraceResult r = w.rayTraceBlocks(eye, dir, 2.0, FluidCollisionMode.NEVER, true);
                 double step = 2.0;
                 if (r != null) step = Math.max(0, eye.toVector().distance(r.getHitPosition()) - 0.7);
-                if (step < 0.3) { cancel(); return; }
+                if (step < 0.3) { finish(); return; }
                 Location to = from.clone().add(dir.clone().multiply(step));
-                if (!to.getBlock().isPassable() || !to.clone().add(0, 1, 0).getBlock().isPassable()) { cancel(); return; }
-                p.getWorld().spawnParticle(Particle.CLOUD, from.clone().add(0, 1, 0), 15, 0.3, 0.5, 0.3, 0.05);
+                if (!to.getBlock().isPassable() || !to.clone().add(0, 1, 0).getBlock().isPassable()) { finish(); return; }
+                for (int s2 = 0; s2 <= 10; s2++) {                    // golden afterimage trail
+                    Location tp = from.clone().add(dir.clone().multiply(step * s2 / 10.0)).add(0, 1, 0);
+                    w.spawnParticle(Particle.DUST, tp, 2, 0.25, 0.5, 0.25, 0, gold);
+                    w.spawnParticle(Particle.END_ROD, tp, 1, 0.15, 0.4, 0.15, 0.02);
+                    if (s2 % 3 == 0) w.spawnParticle(Particle.CLOUD, tp, 1, 0.2, 0.3, 0.2, 0.01);
+                }
                 p.teleport(to);
                 p.setFallDistance(0);
                 p.setVelocity(new Vector(0, 0, 0));
+            }
+            void finish() {
+                Location l = p.getLocation().add(0, 1, 0);
+                w.spawnParticle(Particle.END_ROD, l, 50, 0.5, 0.8, 0.5, 0.3);
+                ring(w, p.getLocation().add(0, 0.2, 0), 2.0, 30, gold);
+                ring(w, p.getLocation().add(0, 0.2, 0), 3.0, 40, white);
+                w.playSound(l, Sound.ENTITY_PLAYER_ATTACK_SWEEP, 1.5f, 0.7f);
+                cancel();
             }
         }.runTaskTimer(this, 0, 1);
     }
@@ -677,6 +891,9 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
             x.setTeleportDuration(1);
             x.setInterpolationDuration(1);
             x.setInterpolationDelay(0);
+            x.setBrightness(new Display.Brightness(15, 15));
+            x.setGlowing(true);
+            x.setGlowColorOverride(Color.fromRGB(255, 60, 60));
         });
         tempEntities.add(d);
         p.getWorld().playSound(p.getLocation(), Sound.ITEM_TRIDENT_RIPTIDE_3, 2f, 0.7f);
@@ -698,6 +915,16 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                 Quaternionf rot = new Quaternionf().rotateY((float) a).rotateX((float) Math.toRadians(-90)).rotateZ((float) Math.toRadians(-45));
                 Vector3f tr = new Vector3f((float) (Math.sin(a) * length / 2), 0f, (float) (Math.cos(a) * length / 2));
                 d.setTransformation(new Transformation(tr, rot, new Vector3f(4.5f, 4.5f, 4.5f), new Quaternionf()));
+                for (int k = 1; k <= 8; k++) {           // blazing blade trail
+                    Location bl = center.clone().add(Math.sin(a) * k * 0.75, 0, Math.cos(a) * k * 0.75);
+                    p.getWorld().spawnParticle(Particle.DUST, bl, 1, 0.1, 0.1, 0.1, 0, new Particle.DustOptions(Color.fromRGB(255, 70 + k * 15, 60), 1.6f));
+                    if (k % 2 == 0) p.getWorld().spawnParticle(Particle.CRIT, bl, 1, 0.15, 0.15, 0.15, 0.05);
+                }
+                for (int k = 1; k <= 6; k++) {           // sweeping trail behind the blade
+                    double ba = a - k * 0.12;
+                    Location bl = center.clone().add(Math.sin(ba) * length, 0, Math.cos(ba) * length);
+                    p.getWorld().spawnParticle(Particle.END_ROD, bl, 1, 0, 0, 0, 0);
+                }
 
                 if (t % 3 == 0) {
                     Location tip = center.clone().add(Math.sin(a) * length, 0, Math.cos(a) * length);
@@ -797,6 +1024,9 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
                         double a = i * Math.PI * 2 / 24;
                         w.spawnParticle(Particle.DUST, land.clone().add(Math.cos(a) * 3.5, 0.15, Math.sin(a) * 3.5), 1, 0, 0, 0, 0, red);
                     }
+                    for (int k = 0; k < 12; k += 2) {      // glowing light trail above the sword
+                        w.spawnParticle(Particle.END_ROD, new Location(w, land.getX(), y + half + k, land.getZ()), 1, 0.35, 0, 0.35, 0);
+                    }
                     if (y <= endY) {
                         y = endY;
                         landed = true;
@@ -811,6 +1041,7 @@ public final class GodWeapons extends JavaPlugin implements Listener, CommandExe
             void impact() {
                 w.playSound(land, Sound.ENTITY_GENERIC_EXPLODE, 3f, 0.8f);
                 w.playSound(land, Sound.ITEM_MACE_SMASH_GROUND_HEAVY, 3f, 0.7f);
+                for (double rr = 1; rr <= 4; rr += 1.0) ring(w, land.clone().add(0, 0.2, 0), rr, (int) (rr * 14), red);
                 w.spawnParticle(Particle.EXPLOSION_EMITTER, land.clone().add(0, 0.5, 0), 1);
                 w.spawnParticle(Particle.CRIT, land.clone().add(0, 0.5, 0), 70, 1.5, 0.3, 1.5, 0.6);
                 w.spawnParticle(Particle.CLOUD, land.clone().add(0, 0.3, 0), 30, 1.5, 0.2, 1.5, 0.1);
